@@ -45,6 +45,7 @@ import type {
 interface TrabajoSeleccionado {
   tipo: TipoTrabajo
   precio_final: number
+  mecanico_id: string
 }
 
 const formatoCOP =
@@ -239,17 +240,10 @@ export function NuevaOrdenPage() {
       ],
     )
 
-  const pagoMecanicoEstimado =
-    mecanicoSeleccionado
-      ? Math.round(
-          total *
-            (
-              mecanicoSeleccionado
-                .porcentaje_mecanico /
-              100
-            ),
-        )
-      : 0
+  const pagoMecanicoEstimado = trabajosSeleccionados.reduce((acumulado, trabajo) => {
+    const porcentaje = mecanicos.find((m) => m.id === trabajo.mecanico_id)?.porcentaje_mecanico ?? 0
+    return acumulado + Math.round(trabajo.precio_final * porcentaje / 100)
+  }, 0)
 
   const trabajosAgregadosIds =
     useMemo(
@@ -288,6 +282,7 @@ export function NuevaOrdenPage() {
         ...actuales,
         {
           tipo,
+          mecanico_id: mecanicoId,
           precio_final:
             Number(
               tipo.precio_base,
@@ -316,6 +311,17 @@ export function NuevaOrdenPage() {
               : trabajo,
         ),
     )
+  }
+
+  function cambiarMecanicoPrincipal(id: string) {
+    setMecanicoId(id)
+    setTrabajosSeleccionados((actuales) => actuales.map((trabajo) =>
+      trabajo.mecanico_id ? trabajo : { ...trabajo, mecanico_id: id }))
+  }
+
+  function cambiarMecanicoTrabajo(tipoId: number, id: string) {
+    setTrabajosSeleccionados((actuales) => actuales.map((trabajo) =>
+      trabajo.tipo.id === tipoId ? { ...trabajo, mecanico_id: id } : trabajo))
   }
 
   function quitarTrabajo(
@@ -361,23 +367,18 @@ export function NuevaOrdenPage() {
       return
     }
 
-    if (
-      trabajosSeleccionados.some(
-        (trabajo) =>
-          Number.isNaN(
-            Number(
-              trabajo.precio_final,
-            ),
-          ) ||
-          Number(
-            trabajo.precio_final,
-          ) < 0,
-      )
-    ) {
+    if (trabajosSeleccionados.some((trabajo) =>
+      !Number.isSafeInteger(trabajo.precio_final) || trabajo.precio_final < 0)) {
       setError(
         'Revisa los precios de los trabajos',
       )
 
+      return
+    }
+
+    if (trabajosSeleccionados.some((trabajo) =>
+      !mecanicos.some((mecanico) => mecanico.id === trabajo.mecanico_id))) {
+      setError('Selecciona un mecánico activo para cada trabajo')
       return
     }
 
@@ -403,6 +404,7 @@ export function NuevaOrdenPage() {
                   Number(
                     trabajo.precio_final,
                   ),
+                mecanico_id: trabajo.mecanico_id,
               }),
             ),
         })
@@ -558,7 +560,7 @@ export function NuevaOrdenPage() {
                     ordenCreada
                       .porcentaje_mecanico
                   }
-                  % de la orden
+                  % del mecánico principal
                 </p>
               </div>
             </div>
@@ -680,7 +682,7 @@ export function NuevaOrdenPage() {
                 </h2>
 
                 <p className="text-sm text-zinc-500">
-                  Responsable de toda la orden
+                  Predeterminado para trabajos nuevos
                 </p>
               </div>
             </div>
@@ -689,17 +691,13 @@ export function NuevaOrdenPage() {
               htmlFor="mecanico"
               className="mb-2 block text-sm font-semibold text-zinc-700"
             >
-              Asignar mecánico *
+              Mecánico principal *
             </label>
 
             <select
               id="mecanico"
               value={mecanicoId}
-              onChange={(event) =>
-                setMecanicoId(
-                  event.target.value,
-                )
-              }
+              onChange={(event) => cambiarMecanicoPrincipal(event.target.value)}
               required
               className="h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10"
             >
@@ -724,6 +722,14 @@ export function NuevaOrdenPage() {
                 ),
               )}
             </select>
+
+            {mecanicoId && trabajosSeleccionados.length > 0 && (
+              <button type="button" onClick={() => setTrabajosSeleccionados((actuales) =>
+                actuales.map((trabajo) => ({ ...trabajo, mecanico_id: mecanicoId })))}
+                className="mt-3 rounded-lg border border-zinc-300 px-3 py-2 text-sm font-semibold text-zinc-700 hover:bg-zinc-50">
+                Aplicar a todos los trabajos
+              </button>
+            )}
 
             {mecanicoSeleccionado && (
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-zinc-50 p-4">
@@ -840,7 +846,19 @@ export function NuevaOrdenPage() {
                         </button>
                       </div>
 
-                      <div className="mt-4">
+                      <div className="mt-4 grid gap-3 sm:grid-cols-2">
+                        <div>
+                          <label htmlFor={`mecanico-trabajo-${trabajo.tipo.id}`}
+                            className="mb-2 block text-xs font-semibold uppercase tracking-wide text-zinc-500">Mecánico</label>
+                          <select id={`mecanico-trabajo-${trabajo.tipo.id}`}
+                            value={trabajo.mecanico_id}
+                            onChange={(event) => cambiarMecanicoTrabajo(trabajo.tipo.id, event.target.value)}
+                            className="h-11 w-full rounded-lg border border-zinc-300 bg-white px-3 text-sm">
+                            <option value="">Selecciona un mecánico</option>
+                            {mecanicos.map((mecanico) => <option key={mecanico.id} value={mecanico.id}>{mecanico.nombre}</option>)}
+                          </select>
+                        </div>
+                        <div>
                         <label
                           htmlFor={`precio-${trabajo.tipo.id}`}
                           className="mb-2 block text-xs font-semibold uppercase tracking-wide text-zinc-500"
@@ -855,7 +873,7 @@ export function NuevaOrdenPage() {
                             id={`precio-${trabajo.tipo.id}`}
                             type="number"
                             min="0"
-                            step="1000"
+                            step="1"
                             value={
                               trabajo
                                 .precio_final
@@ -873,6 +891,7 @@ export function NuevaOrdenPage() {
                             }
                             className="h-11 w-full rounded-lg border border-zinc-300 pl-9 pr-3 text-sm font-semibold outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10"
                           />
+                        </div>
                         </div>
                       </div>
                     </article>
@@ -952,7 +971,7 @@ export function NuevaOrdenPage() {
 
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm text-zinc-400">
-                    Mecánico
+                    Mecánico principal
                   </span>
 
                   <strong className="text-right text-sm">
@@ -964,7 +983,7 @@ export function NuevaOrdenPage() {
 
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm text-zinc-400">
-                    Porcentaje
+                    Porcentaje principal
                   </span>
 
                   <strong>
@@ -979,7 +998,7 @@ export function NuevaOrdenPage() {
 
               <div className="rounded-xl bg-white/10 p-4">
                 <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
-                  Pago estimado al mecánico
+                  Pago estimado a mecánicos
                 </p>
 
                 <p className="mt-2 text-xl font-bold">

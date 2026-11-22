@@ -14,6 +14,7 @@ export interface Mecanico {
 export interface TrabajoOrdenNuevo {
   tipo_trabajo_id: number
   precio_final: number
+  mecanico_id: string
 }
 
 export interface OrdenCreada {
@@ -26,6 +27,8 @@ export interface OrdenCreada {
 
 export interface TrabajoOrdenEditable {
   id: number
+  mecanico_id: string
+  porcentaje_mecanico_snapshot: number
   tipo_trabajo_id: number
   nombre_trabajo: string
   precio_base: number
@@ -111,9 +114,8 @@ export async function crearOrden(params: {
             trabajo.tipo_trabajo_id,
 
           precio_final:
-            Math.round(
-              trabajo.precio_final,
-            ),
+            trabajo.precio_final,
+          mecanico_id: trabajo.mecanico_id,
         }),
       ),
     },
@@ -183,6 +185,8 @@ export async function obtenerOrden(
 
       trabajos:trabajos_orden (
         id,
+        mecanico_id,
+        porcentaje_mecanico_snapshot,
         tipo_trabajo_id,
         nombre_trabajo,
         precio_base,
@@ -218,6 +222,8 @@ export async function obtenerOrden(
 
         precio_final:
           Number(trabajo.precio_final),
+        porcentaje_mecanico_snapshot:
+          Number(trabajo.porcentaje_mecanico_snapshot),
       }))
       .sort(
         (a, b) =>
@@ -236,6 +242,7 @@ export async function actualizarOrden(params: {
     id?: number
     tipo_trabajo_id: number
     precio_final: number
+    mecanico_id: string
   }[]
 }) {
   const { data, error } = await supabase.rpc(
@@ -261,9 +268,8 @@ export async function actualizarOrden(params: {
               trabajo.tipo_trabajo_id,
 
             precio_final:
-              Math.round(
-                trabajo.precio_final,
-              ),
+              trabajo.precio_final,
+            mecanico_id: trabajo.mecanico_id,
           }),
         ),
     },
@@ -433,4 +439,9 @@ export async function cambiarEstadoOrden(
   }
 
   return data
+}
+
+export async function eliminarOrdenNoRealizada(ordenId: number): Promise<void> {
+  const { error } = await supabase.rpc('eliminar_orden_no_realizada', { p_orden_id: ordenId })
+  if (error) throw new Error(error.message)
 }

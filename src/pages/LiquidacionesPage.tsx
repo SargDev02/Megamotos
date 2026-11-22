@@ -29,6 +29,11 @@ import {
   type PagoPendiente,
 } from '../services/liquidaciones'
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
+import { CorregirLiquidacionDialog } from '../components/CorregirLiquidacionDialog'
+import { IngresoRapidoDialog } from '../components/IngresoRapidoDialog'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog'
+import { useAuth } from '../auth/useAuth'
+import { eliminarOrdenNoRealizada } from '../services/ordenes'
 import {
   listarAplicacionesPrestamos,
   listarMecanicosParaPrestamos,
@@ -233,6 +238,7 @@ function ObservacionesOrden({
 }
 
 export function LiquidacionesPage() {
+  const { perfil } = useAuth()
   const [
     pendientes,
     setPendientes,
@@ -273,6 +279,13 @@ export function LiquidacionesPage() {
   ] = useState<Set<number>>(
     () => new Set(),
   )
+
+  const [corrigiendo, setCorrigiendo] = useState<PagoPendiente | null>(null)
+  const [ingresoAbierto, setIngresoAbierto] = useState(false)
+  const [eliminando, setEliminando] = useState<PagoPendiente | null>(null)
+  const [placaConfirmacion, setPlacaConfirmacion] = useState('')
+  const [errorEliminar, setErrorEliminar] = useState('')
+  const [eliminandoOrden, setEliminandoOrden] = useState(false)
 
   const [
     detalleAbierto,
@@ -426,7 +439,7 @@ export function LiquidacionesPage() {
       listarMecanicosParaPrestamos(),
     ])
 
-    const ordenesValidas =
+    const trabajosValidos =
       new Set(
         pagosPendientes
           .filter(
@@ -434,10 +447,7 @@ export function LiquidacionesPage() {
               pago.mecanico_id ===
               mecanicoSeleccionadoId,
           )
-          .map(
-            (pago) =>
-              pago.orden_id,
-          ),
+          .flatMap((pago) => pago.trabajos.map((trabajo) => trabajo.id)),
       )
 
     setPendientes(pagosPendientes)
@@ -452,9 +462,9 @@ export function LiquidacionesPage() {
           new Set(
             Array.from(
               seleccionadas,
-            ).filter((ordenId) =>
-              ordenesValidas.has(
-                ordenId,
+            ).filter((trabajoId) =>
+              trabajosValidos.has(
+                trabajoId,
               ),
             ),
           )
@@ -471,14 +481,17 @@ export function LiquidacionesPage() {
     channelName: 'liquidaciones',
     tables: [
       'ordenes',
+      'trabajos_orden',
       'perfiles',
       'liquidaciones',
       'liquidacion_ordenes',
+      'liquidacion_trabajos',
       'prestamos_mecanicos',
       'liquidacion_prestamos',
     ],
     onChange:
       refrescarDatosRealtime,
+    broadcast: { topic: 'megamotos:ordenes', event: 'ordenes_changed' },
   })
 
   useEffect(() => {
@@ -862,9 +875,7 @@ export function LiquidacionesPage() {
   const pagosSeleccionados =
     pendienteSeleccionado
       ?.motos.filter((orden) =>
-        ordenesSeleccionadas.has(
-          orden.orden_id,
-        ),
+        orden.trabajos.every((trabajo) => ordenesSeleccionadas.has(trabajo.id)),
       ) ?? []
 
   const totalCobradoSeleccionado =
@@ -936,9 +947,7 @@ export function LiquidacionesPage() {
       fechaHasta,
     )
 
-  function alternarOrden(
-    ordenId: number,
-  ) {
+  function alternarOrden(orden: PagoPendiente) {
     setOrdenesSeleccionadas(
       (seleccionadas) => {
         const siguientes =
@@ -946,18 +955,10 @@ export function LiquidacionesPage() {
             seleccionadas,
           )
 
-        if (
-          siguientes.has(
-            ordenId,
-          )
-        ) {
-          siguientes.delete(
-            ordenId,
-          )
-        } else {
-          siguientes.add(
-            ordenId,
-          )
+        const seleccionada = orden.trabajos.every((t) => siguientes.has(t.id))
+        for (const trabajo of orden.trabajos) {
+          if (seleccionada) siguientes.delete(trabajo.id)
+          else siguientes.add(trabajo.id)
         }
 
         return siguientes
@@ -981,20 +982,13 @@ export function LiquidacionesPage() {
 
         const todasSeleccionadas =
           ordenes.every((orden) =>
-            siguientes.has(
-              orden.orden_id,
-            ),
+            orden.trabajos.every((t) => siguientes.has(t.id)),
           )
 
         for (const orden of ordenes) {
-          if (todasSeleccionadas) {
-            siguientes.delete(
-              orden.orden_id,
-            )
-          } else {
-            siguientes.add(
-              orden.orden_id,
-            )
+          for (const trabajo of orden.trabajos) {
+            if (todasSeleccionadas) siguientes.delete(trabajo.id)
+            else siguientes.add(trabajo.id)
           }
         }
 
@@ -1077,15 +1071,12 @@ export function LiquidacionesPage() {
   async function pagar(
     grupo: GrupoPendiente,
   ) {
-    const ordenIds =
+    const trabajoIds =
       pagosSeleccionados
-        .map(
-          (orden) =>
-            orden.orden_id,
-        )
+        .flatMap((orden) => orden.trabajos.map((trabajo) => trabajo.id))
         .sort((a, b) => a - b)
 
-    if (ordenIds.length === 0) {
+    if (trabajoIds.length === 0) {
       setError(
         'Selecciona al menos una orden para registrar el pago',
       )
@@ -1103,7 +1094,7 @@ export function LiquidacionesPage() {
       const resultado =
         await registrarPagoMecanico(
           grupo.mecanico_id,
-          ordenIds,
+          trabajoIds,
         )
 
       setConfirmandoMecanicoId(
@@ -1142,6 +1133,24 @@ export function LiquidacionesPage() {
     }
   }
 
+  async function eliminarOrdenPendiente() {
+    if (!eliminando || placaConfirmacion.trim().toUpperCase().replace(/\s+/g, '') !== eliminando.moto_placa) return
+    const ordenId = eliminando.orden_id
+    setEliminandoOrden(true)
+    setErrorEliminar('')
+    try {
+      await eliminarOrdenNoRealizada(ordenId)
+      setEliminando(null)
+      setPlacaConfirmacion('')
+      await cargarDatos()
+      setMensaje(`Orden #${ordenId} eliminada. La moto y el cliente se conservaron.`)
+    } catch (e) {
+      setErrorEliminar(e instanceof Error ? e.message : 'No fue posible eliminar la orden')
+    } finally {
+      setEliminandoOrden(false)
+    }
+  }
+
   if (cargando) {
     return (
       <div className="flex min-h-96 items-center justify-center">
@@ -1176,6 +1185,11 @@ export function LiquidacionesPage() {
           </p>
         </div>
 
+        <div className="flex flex-wrap gap-2">
+        <button type="button" onClick={() => setIngresoAbierto(true)}
+          className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-zinc-950 px-4 text-sm font-semibold text-white">
+          <Plus className="size-4" /> Ingreso rápido
+        </button>
         <button
           type="button"
           disabled={
@@ -1197,7 +1211,52 @@ export function LiquidacionesPage() {
             ? 'Actualizando...'
             : 'Actualizar'}
         </button>
+        </div>
       </section>
+
+      <IngresoRapidoDialog open={ingresoAbierto} onOpenChange={setIngresoAbierto}
+        onSaved={async (id) => {
+          await cargarDatos()
+          try {
+            const nueva = (await listarPagosPendientes()).find((pago) => pago.orden_id === id)
+            if (nueva) {
+              setMecanicoSeleccionadoId(nueva.mecanico_id)
+              setOrdenesSeleccionadas(new Set(nueva.trabajos.map((trabajo) => trabajo.id)))
+            }
+          } catch {
+            setError('La orden se creó, pero no fue posible actualizar la selección. Usa Actualizar.')
+          }
+          setMensaje(`Orden #${id} creada. Sus trabajos ya están en pagos pendientes.`)
+        }} />
+      {corrigiendo && <CorregirLiquidacionDialog ordenId={corrigiendo.orden_id}
+        placa={corrigiendo.moto_placa} open={Boolean(corrigiendo)}
+        onOpenChange={(open) => { if (!open) setCorrigiendo(null) }} onSaved={cargarDatos} />}
+
+      <Dialog open={Boolean(eliminando)} onOpenChange={(open) => {
+        if (!open) { setEliminando(null); setPlacaConfirmacion(''); setErrorEliminar('') }
+      }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Eliminar orden</DialogTitle></DialogHeader>
+          {eliminando && <>
+            <p className="text-lg font-bold">{eliminando.moto_placa} · {eliminando.moto_marca} {eliminando.moto_modelo ?? ''}</p>
+            <p className="text-sm leading-6">Se eliminará definitivamente la orden completa y todos sus trabajos pendientes, incluidos los asignados a otros mecánicos. La moto y el cliente se conservarán. Esta acción no se puede deshacer.</p>
+            <label className="text-sm font-medium">Escribe la placa para confirmar
+              <input value={placaConfirmacion} onChange={(event) => setPlacaConfirmacion(event.target.value)}
+                className="mt-1 w-full rounded-lg border border-zinc-300 p-2 uppercase" />
+            </label>
+            {errorEliminar && <p role="alert" className="text-sm text-red-700">{errorEliminar}</p>}
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className="rounded-lg border px-4 py-2" onClick={() => setEliminando(null)}>Cancelar</button>
+              <button type="button" disabled={eliminandoOrden ||
+                placaConfirmacion.trim().toUpperCase().replace(/\s+/g, '') !== eliminando.moto_placa}
+                onClick={() => void eliminarOrdenPendiente()}
+                className="rounded-lg bg-red-700 px-4 py-2 font-semibold text-white disabled:opacity-50">
+                {eliminandoOrden ? 'Eliminando...' : 'Eliminar definitivamente'}
+              </button>
+            </div>
+          </>}
+        </DialogContent>
+      </Dialog>
 
       {/* MENSAJES */}
       {error && (
@@ -1624,10 +1683,7 @@ export function LiquidacionesPage() {
                   (grupoDia) => {
                     const todasSeleccionadas =
                       grupoDia.ordenes.every(
-                        (orden) =>
-                          ordenesSeleccionadas.has(
-                            orden.orden_id,
-                          ),
+                        (orden) => orden.trabajos.every((t) => ordenesSeleccionadas.has(t.id)),
                       )
 
                     return (
@@ -1680,10 +1736,7 @@ export function LiquidacionesPage() {
                         <div className="grid gap-3 p-4 sm:p-5 lg:grid-cols-2">
                           {grupoDia.ordenes.map(
                             (moto) => {
-                              const seleccionada =
-                                ordenesSeleccionadas.has(
-                                  moto.orden_id,
-                                )
+                              const seleccionada = moto.trabajos.every((t) => ordenesSeleccionadas.has(t.id))
 
                               return (
                                 <article
@@ -1711,7 +1764,7 @@ export function LiquidacionesPage() {
                                     }
                                     onClick={() =>
                                       alternarOrden(
-                                        moto.orden_id,
+                                        moto,
                                       )
                                     }
                                     className="block w-full min-w-0 touch-manipulation p-4 text-left disabled:cursor-not-allowed disabled:opacity-60 sm:p-5"
@@ -1766,9 +1819,8 @@ export function LiquidacionesPage() {
                                               }
                                               className="rounded-lg bg-zinc-100 px-2.5 py-1.5 text-xs font-medium text-zinc-700"
                                             >
-                                              {
-                                                trabajo.nombre_trabajo
-                                              }
+                                              {trabajo.nombre_trabajo}
+                                              {trabajo.precio_final !== undefined && ` · ${formatoCOP.format(Number(trabajo.precio_final))}`}
                                             </span>
                                           ),
                                         )}
@@ -1807,6 +1859,18 @@ export function LiquidacionesPage() {
                                     </span>
                                   </span>
                                   </button>
+
+                                  <div className="flex flex-wrap gap-2 px-4 pb-3 sm:px-5">
+                                    <button type="button" onClick={() => setCorrigiendo(moto)}
+                                      className="rounded-lg border border-zinc-300 px-3 py-2 text-xs font-semibold hover:bg-zinc-50">
+                                      Corregir trabajos
+                                    </button>
+                                    {perfil?.rol === 'ADMIN' && <button type="button"
+                                      onClick={() => { setEliminando(moto); setPlacaConfirmacion(''); setErrorEliminar('') }}
+                                      className="rounded-lg border border-red-300 px-3 py-2 text-xs font-semibold text-red-700 hover:bg-red-50">
+                                      Eliminar orden
+                                    </button>}
+                                  </div>
 
                                   {moto.observaciones?.trim() && (
                                     <div className="px-4 pb-4 sm:px-5 sm:pb-5">

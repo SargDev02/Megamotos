@@ -27,9 +27,12 @@ import {
 } from 'react-router-dom'
 
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
+import { useAuth } from '../auth/useAuth'
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog'
 
 import {
   cambiarEstadoOrden,
+  eliminarOrdenNoRealizada,
   listarOrdenesActivas,
   type OrdenActivaResumen,
 } from '../services/ordenes'
@@ -133,6 +136,9 @@ function normalizarBusqueda(
 }
 
 export function OrdenesActivasPage() {
+  const { perfil } = useAuth()
+  const [eliminando, setEliminando] = useState<OrdenActivaResumen | null>(null)
+  const [placaConfirmacion, setPlacaConfirmacion] = useState('')
   const [
     ordenes,
     setOrdenes,
@@ -233,7 +239,23 @@ export function OrdenesActivasPage() {
     ],
     onChange:
       refrescarOrdenesRealtime,
+    broadcast: { topic: 'megamotos:ordenes', event: 'ordenes_changed' },
   })
+
+  async function confirmarEliminacion() {
+    if (!eliminando || normalizarBusqueda(placaConfirmacion) !== normalizarBusqueda(eliminando.moto.placa)) return
+    const id = eliminando.id
+    setActualizandoId(id)
+    try {
+      await eliminarOrdenNoRealizada(id)
+      setEliminando(null)
+      setPlacaConfirmacion('')
+      setMensaje(`Orden #${id} eliminada. La moto y el cliente se conservaron.`)
+      await cargarOrdenes()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'No fue posible eliminar la orden')
+    } finally { setActualizandoId(null) }
+  }
 
   useEffect(() => {
     let ignorarResultado = false
@@ -509,6 +531,7 @@ export function OrdenesActivasPage() {
             </div>
           </div>
 
+          <div className="flex flex-wrap gap-2">
           <Link
             to={`/orden/${orden.id}/editar`}
             className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50"
@@ -516,6 +539,12 @@ export function OrdenesActivasPage() {
             <Pencil className="size-4" />
             Editar orden
           </Link>
+          {perfil?.rol === 'ADMIN' && <button type="button"
+            onClick={() => { setEliminando(orden); setPlacaConfirmacion('') }}
+            className="inline-flex h-10 items-center justify-center rounded-lg border border-red-300 px-4 text-sm font-semibold text-red-700 hover:bg-red-50">
+            Eliminar orden
+          </button>}
+          </div>
         </div>
 
         {/* INFORMACIÓN */}
@@ -790,6 +819,24 @@ export function OrdenesActivasPage() {
 
   return (
     <div className="space-y-8">
+      <Dialog open={Boolean(eliminando)} onOpenChange={(open) => { if (!open) setEliminando(null) }}>
+        <DialogContent className="max-w-md">
+          <DialogHeader><DialogTitle>Eliminar orden definitivamente</DialogTitle></DialogHeader>
+          {eliminando && <>
+            <p className="text-sm">Se eliminarán la orden #{eliminando.id} de {eliminando.moto.placa} · {eliminando.moto.marca.nombre} {eliminando.moto.modelo ?? ''} y sus trabajos. La moto y el cliente se conservarán. Esta acción no se puede deshacer.</p>
+            <label className="text-sm">Escribe la placa para confirmar
+              <input value={placaConfirmacion} onChange={(e) => setPlacaConfirmacion(e.target.value)}
+                className="mt-1 w-full rounded-lg border p-2 uppercase" /></label>
+            <div className="flex justify-end gap-2">
+              <button type="button" className="rounded-lg border px-4 py-2" onClick={() => setEliminando(null)}>Cancelar</button>
+              <button type="button" disabled={actualizandoId === eliminando.id || normalizarBusqueda(placaConfirmacion) !== normalizarBusqueda(eliminando.moto.placa)}
+                className="rounded-lg bg-red-700 px-4 py-2 font-semibold text-white disabled:opacity-50" onClick={() => void confirmarEliminacion()}>
+                Eliminar definitivamente
+              </button>
+            </div>
+          </>}
+        </DialogContent>
+      </Dialog>
       {/* ENCABEZADO */}
       <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
         <div>

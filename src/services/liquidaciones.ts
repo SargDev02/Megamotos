@@ -3,6 +3,9 @@ import { supabase } from '../lib/supabase'
 export interface TrabajoPago {
   id: number
   nombre_trabajo: string
+  precio_final?: number
+  pago_mecanico?: number
+  porcentaje_mecanico_snapshot?: number
 }
 
 export interface PagoPendiente {
@@ -122,17 +125,17 @@ Promise<PagoHistorial[]> {
 
 export async function registrarPagoMecanico(
   mecanicoId: string,
-  ordenIds: number[],
+  trabajoIds: number[],
 ): Promise<ResultadoLiquidacion> {
   const { data, error } =
     await supabase.rpc(
-      'liquidar_ordenes_mecanico',
+      'liquidar_trabajos_mecanico',
       {
         p_mecanico_id:
           mecanicoId,
 
-        p_orden_ids:
-          ordenIds,
+        p_trabajo_ids:
+          trabajoIds,
       },
     )
 
@@ -177,4 +180,52 @@ export async function registrarPagoMecanico(
     fecha_pago:
       resultado.fecha_pago,
   }
+}
+
+export interface TrabajoCorreccion {
+  id: number
+  nombre_trabajo: string
+  precio_final: number
+  mecanico_id: string
+  porcentaje_mecanico_snapshot: number
+  liquidado: boolean
+}
+
+export async function listarTrabajosCorreccion(ordenId: number): Promise<TrabajoCorreccion[]> {
+  const { data, error } = await supabase.from('trabajos_orden')
+    .select('id,nombre_trabajo,precio_final,mecanico_id,porcentaje_mecanico_snapshot,liquidacion_trabajos(id)')
+    .eq('orden_id', ordenId).order('id')
+  if (error) throw new Error(error.message)
+  return (data ?? []).map((row) => ({
+    id: Number(row.id), nombre_trabajo: row.nombre_trabajo,
+    precio_final: Number(row.precio_final), mecanico_id: row.mecanico_id,
+    porcentaje_mecanico_snapshot: Number(row.porcentaje_mecanico_snapshot),
+    liquidado: (row.liquidacion_trabajos ?? []).length > 0,
+  }))
+}
+
+export async function corregirTrabajos(ordenId: number, cambios: Array<{
+  trabajo_id: number; precio_final: number; mecanico_id: string
+}>): Promise<void> {
+  const { error } = await supabase.rpc('corregir_trabajos_liquidacion', {
+    p_orden_id: ordenId, p_cambios: cambios,
+  })
+  if (error) throw new Error(error.message)
+}
+
+export async function ingresoRapido(datos: {
+  placa: string; nombreCliente: string; documentoCliente: string;
+  telefonoCliente: string; marcaId: number | null; modelo: string;
+  fecha: string; observaciones: string;
+  trabajos: Array<{ tipo_trabajo_id: number; precio_final: number; mecanico_id: string }>
+}): Promise<number> {
+  const { data, error } = await supabase.rpc('ingreso_rapido_liquidacion', {
+    p_placa: datos.placa, p_nombre_cliente: datos.nombreCliente,
+    p_documento_cliente: datos.documentoCliente, p_telefono_cliente: datos.telefonoCliente,
+    p_marca_id: datos.marcaId, p_modelo: datos.modelo,
+    p_fecha: datos.fecha, p_observaciones: datos.observaciones,
+    p_trabajos: datos.trabajos,
+  })
+  if (error) throw new Error(error.message)
+  return Number(data)
 }
