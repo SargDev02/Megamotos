@@ -1,6 +1,7 @@
 import {
-  useEffect,
+  memo,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 
@@ -22,26 +23,23 @@ import {
 } from 'lucide-react'
 
 import {
-  listarHistorialPagos,
-  listarPagosPendientes,
   registrarPagoMecanico,
   type PagoHistorial,
   type PagoPendiente,
 } from '../services/liquidaciones'
-import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
+import {
+  useDatosLiquidaciones,
+  type ParteLiquidaciones,
+} from '../hooks/useDatosLiquidaciones'
 import { CorregirLiquidacionDialog } from '../components/CorregirLiquidacionDialog'
 import { IngresoRapidoDialog } from '../components/IngresoRapidoDialog'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog'
 import { useAuth } from '../auth/useAuth'
 import { eliminarOrdenNoRealizada } from '../services/ordenes'
 import {
-  listarAplicacionesPrestamos,
-  listarMecanicosParaPrestamos,
-  listarPrestamosMecanicos,
   registrarPrestamoMecanico,
   type AplicacionPrestamo,
   type MecanicoPrestamo,
-  type PrestamoMecanico,
 } from '../services/prestamos'
 
 interface GrupoPendiente {
@@ -237,35 +235,506 @@ function ObservacionesOrden({
   )
 }
 
+function FormularioPrestamo({
+  registrando,
+  onRegistrar,
+  onCancelar,
+}: {
+  registrando: boolean
+  onRegistrar: (descripcion: string, monto: string) => void
+  onCancelar: () => void
+}) {
+  const [descripcionPrestamo, setDescripcionPrestamo] = useState('')
+  const [montoPrestamo, setMontoPrestamo] = useState('')
+
+  return (
+    <form
+      className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50 p-4 sm:p-5"
+      onSubmit={(event) => {
+        event.preventDefault()
+        onRegistrar(descripcionPrestamo, montoPrestamo)
+      }}
+    >
+      <div className="grid min-w-0 gap-4 md:grid-cols-2">
+        <div className="min-w-0">
+          <label
+            htmlFor="prestamo-descripcion"
+            className="mb-2 block text-sm font-semibold text-zinc-800"
+          >
+            Descripción *
+          </label>
+
+          <input
+            id="prestamo-descripcion"
+            type="text"
+            required
+            disabled={registrando}
+            value={descripcionPrestamo}
+            onChange={(event) =>
+              setDescripcionPrestamo(
+                event.target.value,
+              )
+            }
+            placeholder="Motivo del préstamo"
+            className="h-11 w-full min-w-0 rounded-xl border border-zinc-300 bg-white px-3 text-sm outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10 disabled:opacity-60"
+          />
+        </div>
+
+        <div className="min-w-0">
+          <label
+            htmlFor="prestamo-valor"
+            className="mb-2 block text-sm font-semibold text-zinc-800"
+          >
+            Valor *
+          </label>
+
+          <input
+            id="prestamo-valor"
+            type="number"
+            inputMode="numeric"
+            min="1"
+            step="1"
+            required
+            disabled={registrando}
+            value={montoPrestamo}
+            onChange={(event) =>
+              setMontoPrestamo(
+                event.target.value,
+              )
+            }
+            placeholder="0"
+            className="h-11 w-full min-w-0 rounded-xl border border-zinc-300 bg-white px-3 text-sm outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10 disabled:opacity-60"
+          />
+        </div>
+      </div>
+
+      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+        <button
+          type="submit"
+          disabled={registrando}
+          className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-zinc-950 px-4 text-sm font-bold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          {registrando ? (
+            <Loader2 className="size-4 animate-spin" />
+          ) : (
+            <HandCoins className="size-4" />
+          )}
+          {registrando
+            ? 'Registrando...'
+            : 'Registrar préstamo'}
+        </button>
+
+        <button
+          type="button"
+          disabled={registrando}
+          onClick={onCancelar}
+          className="min-h-11 rounded-xl border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
+        >
+          Cancelar
+        </button>
+      </div>
+    </form>
+  )
+}
+
+// Memorizado: marcar órdenes pendientes no vuelve a pintar todo el historial.
+const HistorialPagos = memo(function HistorialPagos({
+  grupos,
+  mecanicoId,
+}: {
+  grupos: GrupoHistorial[]
+  mecanicoId: string
+}) {
+  const [detalleAbierto, setDetalleAbierto] =
+    useState<number | null>(null)
+  const [fechaDesde, setFechaDesde] = useState('')
+  const [fechaHasta, setFechaHasta] = useState('')
+
+  const historialSeleccionado = useMemo(
+    () =>
+      grupos.filter(
+        (grupo) =>
+          grupo.mecanico_id === mecanicoId &&
+          (!fechaDesde || grupo.fecha_pago >= fechaDesde) &&
+          (!fechaHasta || grupo.fecha_pago <= fechaHasta),
+      ),
+    [grupos, mecanicoId, fechaDesde, fechaHasta],
+  )
+
+  const filtrosFechaActivos = Boolean(fechaDesde || fechaHasta)
+
+  return (
+    <section>
+      <div className="mb-4 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+        <div className="flex items-center gap-3">
+          <div className="flex size-10 items-center justify-center rounded-xl bg-zinc-100 text-zinc-600">
+            <History className="size-5" />
+          </div>
+
+          <div>
+            <h2 className="text-xl font-bold text-zinc-950">
+              Historial de pagos
+            </h2>
+
+            <p className="text-sm text-zinc-500">
+              Liquidaciones ya registradas.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* FILTRO FECHAS */}
+      <div className="mb-4 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
+        <div className="flex flex-col gap-3 md:flex-row md:items-end">
+          <div className="flex-1">
+            <label
+              htmlFor="fecha-desde"
+              className="mb-2 block text-xs font-bold uppercase tracking-wide text-zinc-500"
+            >
+              Desde
+            </label>
+
+            <div className="relative">
+              <CalendarDays className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
+
+              <input
+                id="fecha-desde"
+                type="date"
+                value={
+                  fechaDesde
+                }
+                onChange={(event) =>
+                  setFechaDesde(
+                    event.target.value,
+                  )
+                }
+                className="h-11 w-full rounded-lg border border-zinc-300 bg-white pl-10 pr-3 text-sm outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10"
+              />
+            </div>
+          </div>
+
+          <div className="flex-1">
+            <label
+              htmlFor="fecha-hasta"
+              className="mb-2 block text-xs font-bold uppercase tracking-wide text-zinc-500"
+            >
+              Hasta
+            </label>
+
+            <div className="relative">
+              <CalendarDays className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
+
+              <input
+                id="fecha-hasta"
+                type="date"
+                value={
+                  fechaHasta
+                }
+                onChange={(event) =>
+                  setFechaHasta(
+                    event.target.value,
+                  )
+                }
+                className="h-11 w-full rounded-lg border border-zinc-300 bg-white pl-10 pr-3 text-sm outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10"
+              />
+            </div>
+          </div>
+
+          {filtrosFechaActivos && (
+            <button
+              type="button"
+              onClick={() => {
+                setFechaDesde('')
+                setFechaHasta('')
+              }}
+              className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-950"
+            >
+              <X className="size-4" />
+              Limpiar
+            </button>
+          )}
+        </div>
+
+        <p className="mt-3 text-xs text-zinc-500">
+          {filtrosFechaActivos
+            ? `${historialSeleccionado.length} pagos encontrados en este periodo`
+            : `${historialSeleccionado.length} pagos registrados`}
+        </p>
+      </div>
+
+      {historialSeleccionado.length ===
+      0 ? (
+        <div className="rounded-2xl border border-dashed border-zinc-300 bg-white p-8 text-center">
+          <History className="mx-auto size-9 text-zinc-300" />
+
+          <p className="mt-3 font-semibold text-zinc-700">
+            {filtrosFechaActivos
+              ? 'No hay pagos en este periodo'
+              : 'Todavía no hay pagos registrados'}
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {historialSeleccionado.map(
+            (liquidacion) => {
+              const abierto =
+                detalleAbierto ===
+                liquidacion.liquidacion_id
+
+              return (
+                <article
+                  key={
+                    liquidacion.liquidacion_id
+                  }
+                  className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm [contain-intrinsic-size:auto_140px] [content-visibility:auto]"
+                >
+                  {/* RESUMEN */}
+                  <div className="flex flex-col gap-4 p-5 sm:p-6 lg:flex-row lg:items-center">
+                    <div className="flex min-w-40 items-center gap-3">
+                      <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-600">
+                        <CalendarDays className="size-5" />
+                      </div>
+
+                      <div>
+                        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                          Fecha
+                        </p>
+
+                        <p className="mt-1 font-bold text-zinc-950">
+                          {mostrarFecha(
+                            liquidacion.fecha_pago,
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid flex-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+                      <div className="rounded-xl bg-zinc-50 px-4 py-3">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                          Total cliente
+                        </p>
+
+                        <p className="mt-1 text-lg font-black text-zinc-950">
+                          {formatoCOP.format(
+                            liquidacion.total_cobrado,
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-zinc-50 px-4 py-3">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
+                          Generado por órdenes
+                        </p>
+
+                        <p className="mt-1 break-words text-lg font-black text-zinc-950">
+                          {formatoCOP.format(
+                            liquidacion.total_pagado,
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-amber-50 px-4 py-3">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">
+                          Descuento préstamos
+                        </p>
+
+                        <p className="mt-1 break-words text-lg font-black text-amber-900">
+                          -{formatoCOP.format(
+                            liquidacion.descuento_prestamos,
+                          )}
+                        </p>
+                      </div>
+
+                      <div className="rounded-xl bg-emerald-50 px-4 py-3">
+                        <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">
+                          Total entregado
+                        </p>
+
+                        <p className="mt-1 break-words text-lg font-black text-emerald-800">
+                          {formatoCOP.format(
+                            liquidacion.total_entregado,
+                          )}
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDetalleAbierto(
+                          abierto
+                            ? null
+                            : liquidacion.liquidacion_id,
+                        )
+                      }
+                      className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50"
+                    >
+                      {abierto ? (
+                        <>
+                          <ChevronUp className="size-4" />
+                          Ocultar
+                        </>
+                      ) : (
+                        <>
+                          <ChevronDown className="size-4" />
+                          Detalle
+                        </>
+                      )}
+                    </button>
+                  </div>
+
+                  {/* DETALLE */}
+                  {abierto && (
+                    <div className="border-t border-zinc-200 bg-zinc-50/70 p-5 sm:p-6">
+                      <div className="grid gap-4 lg:grid-cols-2">
+                        {liquidacion.motos.map(
+                          (moto) => (
+                            <div
+                              key={`${moto.moto_placa}-${moto.trabajos[0]?.id}`}
+                              className="rounded-xl border border-zinc-200 bg-white p-4"
+                            >
+                              <div>
+                                <h4 className="font-bold text-zinc-950">
+                                  {
+                                    moto.moto_marca
+                                  }
+                                  {' '}
+                                  {moto.moto_modelo ||
+                                    ''}
+                                </h4>
+
+                                <p className="mt-1 text-lg font-black tracking-wider text-zinc-950">
+                                  {
+                                    moto.moto_placa
+                                  }
+                                </p>
+                              </div>
+
+                              <div className="mt-4">
+                                <p className="mb-2 text-xs font-bold uppercase tracking-wide text-zinc-500">
+                                  Trabajos realizados
+                                </p>
+
+                                <div className="flex flex-wrap gap-2">
+                                  {moto.trabajos.map(
+                                    (
+                                      trabajo,
+                                    ) => (
+                                      <span
+                                        key={
+                                          trabajo.id
+                                        }
+                                        className="rounded-lg bg-zinc-100 px-2.5 py-1.5 text-xs font-medium text-zinc-700"
+                                      >
+                                        {
+                                          trabajo.nombre_trabajo
+                                        }
+                                      </span>
+                                    ),
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="mt-4 grid gap-3 border-t border-zinc-100 pt-4 sm:grid-cols-2">
+                                <div>
+                                  <p className="text-xs text-zinc-500">
+                                    Cobrado
+                                  </p>
+
+                                  <p className="mt-1 font-bold text-zinc-950">
+                                    {formatoCOP.format(
+                                      moto.total_cobrado,
+                                    )}
+                                  </p>
+                                </div>
+
+                                <div>
+                                  <p className="text-xs text-zinc-500">
+                                    Generado
+                                  </p>
+
+                                  <p className="mt-1 font-bold text-emerald-700">
+                                    {formatoCOP.format(
+                                      moto.monto_pagado,
+                                    )}
+                                  </p>
+                                </div>
+                              </div>
+
+                              <ObservacionesOrden
+                                observaciones={
+                                  moto.observaciones
+                                }
+                              />
+                            </div>
+                          ),
+                        )}
+                      </div>
+
+                      {liquidacion.prestamos.length > 0 && (
+                        <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:p-5">
+                          <h4 className="font-bold text-amber-950">
+                            Préstamos descontados
+                          </h4>
+
+                          <div className="mt-3 space-y-2">
+                            {liquidacion.prestamos.map(
+                              (prestamo) => (
+                                <div
+                                  key={`${prestamo.liquidacion_id}-${prestamo.prestamo_id}`}
+                                  className="flex min-w-0 flex-col gap-2 rounded-xl bg-white/80 p-3 sm:flex-row sm:items-center sm:justify-between"
+                                >
+                                  <div className="min-w-0">
+                                    <p className="break-words text-sm font-semibold text-zinc-900">
+                                      {prestamo.descripcion}
+                                    </p>
+                                    <p className="mt-1 text-xs text-zinc-500">
+                                      Préstamo de {formatoCOP.format(
+                                        prestamo.monto_original,
+                                      )}
+                                    </p>
+                                  </div>
+
+                                  <p className="shrink-0 break-words font-black text-amber-900">
+                                    -{formatoCOP.format(
+                                      prestamo.monto_aplicado,
+                                    )}
+                                  </p>
+                                </div>
+                              ),
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </article>
+              )
+            },
+          )}
+        </div>
+      )}
+    </section>
+  )
+})
+
 export function LiquidacionesPage() {
   const { perfil } = useAuth()
-  const [
+  const {
     pendientes,
-    setPendientes,
-  ] =
-    useState<PagoPendiente[]>([])
-
-  const [
     historial,
-    setHistorial,
-  ] =
-    useState<PagoHistorial[]>([])
-
-  const [
     prestamos,
-    setPrestamos,
-  ] =
-    useState<PrestamoMecanico[]>([])
-
-  const [
-    aplicacionesPrestamos,
-    setAplicacionesPrestamos,
-  ] = useState<AplicacionPrestamo[]>([])
-
-  const [
-    mecanicosRegistrados,
-    setMecanicosRegistrados,
-  ] = useState<MecanicoPrestamo[]>([])
+    aplicaciones: aplicacionesPrestamos,
+    mecanicos: mecanicosRegistrados,
+    datosRef,
+    seleccion: ordenesSeleccionadas,
+    setSeleccion: setOrdenesSeleccionadas,
+    cargando,
+    actualizando,
+    errorCarga,
+    recargar,
+    quitarPendientes,
+  } = useDatosLiquidaciones()
 
   const [
     mecanicoElegidoId,
@@ -273,12 +742,8 @@ export function LiquidacionesPage() {
   ] =
     useState('')
 
-  const [
-    ordenesSeleccionadas,
-    setOrdenesSeleccionadas,
-  ] = useState<Set<number>>(
-    () => new Set(),
-  )
+  // Permite saber si el usuario cambió de mecánico mientras algo cargaba.
+  const clicsMecanico = useRef(0)
 
   const [corrigiendo, setCorrigiendo] = useState<PagoPendiente | null>(null)
   const [ingresoAbierto, setIngresoAbierto] = useState(false)
@@ -288,38 +753,6 @@ export function LiquidacionesPage() {
   const [eliminandoOrden, setEliminandoOrden] = useState(false)
 
   const [
-    detalleAbierto,
-    setDetalleAbierto,
-  ] =
-    useState<number | null>(
-      null,
-    )
-
-  const [
-    fechaDesde,
-    setFechaDesde,
-  ] =
-    useState('')
-
-  const [
-    fechaHasta,
-    setFechaHasta,
-  ] =
-    useState('')
-
-  const [
-    cargando,
-    setCargando,
-  ] =
-    useState(true)
-
-  const [
-    actualizando,
-    setActualizando,
-  ] =
-    useState(false)
-
-  const [
     pagandoMecanicoId,
     setPagandoMecanicoId,
   ] =
@@ -327,28 +760,14 @@ export function LiquidacionesPage() {
       null,
     )
 
-  const [
-    confirmandoMecanicoId,
-    setConfirmandoMecanicoId,
-  ] =
-    useState<string | null>(
-      null,
-    )
+  // Firma del pago que se está confirmando. Si cambian la selección o los
+  // importes, la confirmación deja de ser válida por sí sola.
+  const [confirmacion, setConfirmacion] = useState('')
 
   const [
     formularioPrestamoAbierto,
     setFormularioPrestamoAbierto,
   ] = useState(false)
-
-  const [
-    descripcionPrestamo,
-    setDescripcionPrestamo,
-  ] = useState('')
-
-  const [
-    montoPrestamo,
-    setMontoPrestamo,
-  ] = useState('')
 
   const [
     registrandoPrestamo,
@@ -367,179 +786,12 @@ export function LiquidacionesPage() {
   ] =
     useState('')
 
-  async function cargarDatos() {
-    try {
-      setError('')
-      setActualizando(true)
-      setOrdenesSeleccionadas(
-        new Set(),
-      )
-      setConfirmandoMecanicoId(
-        null,
-      )
-
-      const [
-        pagosPendientes,
-        historialPagos,
-        prestamosMecanicos,
-        aplicaciones,
-        mecanicos,
-      ] =
-        await Promise.all([
-          listarPagosPendientes(),
-          listarHistorialPagos(),
-          listarPrestamosMecanicos(),
-          listarAplicacionesPrestamos(),
-          listarMecanicosParaPrestamos(),
-        ])
-
-      setPendientes(
-        pagosPendientes,
-      )
-
-      setHistorial(
-        historialPagos,
-      )
-
-      setPrestamos(
-        prestamosMecanicos,
-      )
-
-      setAplicacionesPrestamos(
-        aplicaciones,
-      )
-
-      setMecanicosRegistrados(
-        mecanicos,
-      )
-    } catch (error) {
-      setError(
-        error instanceof Error
-          ? error.message
-          : 'No fue posible cargar las liquidaciones',
-      )
-    } finally {
-      setCargando(false)
-      setActualizando(false)
-    }
+  function recargarEnSegundoPlano(
+    aviso: string,
+    partes?: ParteLiquidaciones[],
+  ) {
+    void recargar(partes).catch(() => setError(aviso))
   }
-
-  async function refrescarDatosRealtime() {
-    const [
-      pagosPendientes,
-      historialPagos,
-      prestamosMecanicos,
-      aplicaciones,
-      mecanicos,
-    ] = await Promise.all([
-      listarPagosPendientes(),
-      listarHistorialPagos(),
-      listarPrestamosMecanicos(),
-      listarAplicacionesPrestamos(),
-      listarMecanicosParaPrestamos(),
-    ])
-
-    const trabajosValidos =
-      new Set(
-        pagosPendientes
-          .filter(
-            (pago) =>
-              pago.mecanico_id ===
-              mecanicoSeleccionadoId,
-          )
-          .flatMap((pago) => pago.trabajos.map((trabajo) => trabajo.id)),
-      )
-
-    setPendientes(pagosPendientes)
-    setHistorial(historialPagos)
-    setPrestamos(prestamosMecanicos)
-    setAplicacionesPrestamos(aplicaciones)
-    setMecanicosRegistrados(mecanicos)
-    setConfirmandoMecanicoId(null)
-    setOrdenesSeleccionadas(
-      (seleccionadas) => {
-        const siguientes =
-          new Set(
-            Array.from(
-              seleccionadas,
-            ).filter((trabajoId) =>
-              trabajosValidos.has(
-                trabajoId,
-              ),
-            ),
-          )
-
-        return siguientes.size ===
-          seleccionadas.size
-          ? seleccionadas
-          : siguientes
-      },
-    )
-  }
-
-  useRealtimeRefresh({
-    channelName: 'liquidaciones',
-    tables: [
-      'ordenes',
-      'trabajos_orden',
-      'perfiles',
-      'liquidaciones',
-      'liquidacion_ordenes',
-      'liquidacion_trabajos',
-      'prestamos_mecanicos',
-      'liquidacion_prestamos',
-    ],
-    onChange:
-      refrescarDatosRealtime,
-    broadcast: { topic: 'megamotos:ordenes', event: 'ordenes_changed' },
-  })
-
-  useEffect(() => {
-    let ignorarResultado = false
-
-    void Promise.all([
-      listarPagosPendientes(),
-      listarHistorialPagos(),
-      listarPrestamosMecanicos(),
-      listarAplicacionesPrestamos(),
-      listarMecanicosParaPrestamos(),
-    ]).then(
-      (([
-        pagosPendientes,
-        historialPagos,
-        prestamosMecanicos,
-        aplicaciones,
-        mecanicos,
-      ]) => {
-        if (ignorarResultado) {
-          return
-        }
-
-        setPendientes(pagosPendientes)
-        setHistorial(historialPagos)
-        setPrestamos(prestamosMecanicos)
-        setAplicacionesPrestamos(aplicaciones)
-        setMecanicosRegistrados(mecanicos)
-        setCargando(false)
-      }),
-      (error: unknown) => {
-        if (ignorarResultado) {
-          return
-        }
-
-        setError(
-          error instanceof Error
-            ? error.message
-            : 'No fue posible cargar las liquidaciones',
-        )
-        setCargando(false)
-      },
-    )
-
-    return () => {
-      ignorarResultado = true
-    }
-  }, [])
 
   const gruposPendientes =
     useMemo(() => {
@@ -904,119 +1156,49 @@ export function LiquidacionesPage() {
     totalMecanicoSeleccionado -
     descuentoPrestamosEstimado
 
-  const historialSeleccionado =
-    useMemo(() => {
-      return gruposHistorial.filter(
-        (grupo) => {
-          if (
-            grupo.mecanico_id !==
-            mecanicoSeleccionadoId
-          ) {
-            return false
-          }
+  const firmaPago = [
+    mecanicoSeleccionadoId,
+    pagosSeleccionados
+      .flatMap((orden) => orden.trabajos.map((trabajo) => trabajo.id))
+      .join(','),
+    totalCobradoSeleccionado,
+    totalMecanicoSeleccionado,
+    saldoPrestamosPendiente,
+  ].join('|')
 
-          if (
-            fechaDesde &&
-            grupo.fecha_pago <
-              fechaDesde
-          ) {
-            return false
-          }
-
-          if (
-            fechaHasta &&
-            grupo.fecha_pago >
-              fechaHasta
-          ) {
-            return false
-          }
-
-          return true
-        },
+  function alternarTrabajos(ordenes: PagoPendiente[]) {
+    setOrdenesSeleccionadas((seleccionadas) => {
+      const siguientes = new Map(seleccionadas)
+      const todasSeleccionadas = ordenes.every((orden) =>
+        orden.trabajos.every((t) => siguientes.has(t.id)),
       )
-    }, [
-      gruposHistorial,
-      mecanicoSeleccionadoId,
-      fechaDesde,
-      fechaHasta,
-    ])
 
-  const filtrosFechaActivos =
-    Boolean(
-      fechaDesde ||
-      fechaHasta,
-    )
-
-  function alternarOrden(orden: PagoPendiente) {
-    setOrdenesSeleccionadas(
-      (seleccionadas) => {
-        const siguientes =
-          new Set(
-            seleccionadas,
-          )
-
-        const seleccionada = orden.trabajos.every((t) => siguientes.has(t.id))
+      for (const orden of ordenes) {
         for (const trabajo of orden.trabajos) {
-          if (seleccionada) siguientes.delete(trabajo.id)
-          else siguientes.add(trabajo.id)
+          if (todasSeleccionadas) siguientes.delete(trabajo.id)
+          else siguientes.set(trabajo.id, orden.mecanico_id)
         }
+      }
 
-        return siguientes
-      },
-    )
+      return siguientes
+    })
 
-    setConfirmandoMecanicoId(
-      null,
-    )
+    setConfirmacion('')
   }
 
-  function alternarDia(
-    ordenes: PagoPendiente[],
+  async function registrarPrestamo(
+    descripcionIngresada: string,
+    montoIngresado: string,
   ) {
-    setOrdenesSeleccionadas(
-      (seleccionadas) => {
-        const siguientes =
-          new Set(
-            seleccionadas,
-          )
-
-        const todasSeleccionadas =
-          ordenes.every((orden) =>
-            orden.trabajos.every((t) => siguientes.has(t.id)),
-          )
-
-        for (const orden of ordenes) {
-          for (const trabajo of orden.trabajos) {
-            if (todasSeleccionadas) siguientes.delete(trabajo.id)
-            else siguientes.add(trabajo.id)
-          }
-        }
-
-        return siguientes
-      },
-    )
-
-    setConfirmandoMecanicoId(
-      null,
-    )
-  }
-
-  function cerrarFormularioPrestamo() {
-    setFormularioPrestamoAbierto(false)
-    setDescripcionPrestamo('')
-    setMontoPrestamo('')
-  }
-
-  async function registrarPrestamo() {
     if (!mecanicoSeleccionadoId) {
       setError('Selecciona un mecánico')
       return
     }
 
     const descripcion =
-      descripcionPrestamo.trim()
+      descripcionIngresada.trim()
     const monto = Math.round(
-      Number(montoPrestamo),
+      Number(montoIngresado),
     )
 
     if (!descripcion) {
@@ -1048,7 +1230,7 @@ export function LiquidacionesPage() {
         monto,
       })
 
-      cerrarFormularioPrestamo()
+      setFormularioPrestamoAbierto(false)
 
       setMensaje(
         `Préstamo registrado a ${mecanicoSeleccionado?.nombre ?? 'el mecánico'} por ${formatoCOP.format(
@@ -1056,7 +1238,10 @@ export function LiquidacionesPage() {
         )}.`,
       )
 
-      await cargarDatos()
+      recargarEnSegundoPlano(
+        'El préstamo se registró, pero no fue posible actualizar los saldos. Usa Actualizar.',
+        ['prestamos'],
+      )
     } catch (error) {
       setError(
         error instanceof Error
@@ -1097,17 +1282,15 @@ export function LiquidacionesPage() {
           trabajoIds,
         )
 
-      setConfirmandoMecanicoId(
-        null,
-      )
+      const pagados = new Set(trabajoIds)
 
-      setDetalleAbierto(
-        null,
+      // Lo pagado desaparece ya; saldos e historial llegan en segundo plano.
+      quitarPendientes(
+        (pago) =>
+          pago.mecanico_id === grupo.mecanico_id &&
+          pago.trabajos.every((trabajo) => pagados.has(trabajo.id)),
       )
-
-      setOrdenesSeleccionadas(
-        new Set(),
-      )
+      setConfirmacion('')
 
       setMensaje(
         `Liquidación registrada. Generado: ${formatoCOP.format(
@@ -1119,18 +1302,57 @@ export function LiquidacionesPage() {
         )}.`,
       )
 
-      await cargarDatos()
+      recargarEnSegundoPlano(
+        'El pago se registró, pero no fue posible actualizar la pantalla. Usa Actualizar.',
+      )
     } catch (error) {
       setError(
         error instanceof Error
           ? error.message
           : 'No fue posible registrar el pago',
       )
+      void recargar().catch(() => undefined)
     } finally {
       setPagandoMecanicoId(
         null,
       )
     }
+  }
+
+  async function incorporarIngresoRapido(id: number) {
+    const clicsAlGuardar = clicsMecanico.current
+    setError('')
+    setMensaje(`Orden #${id} creada. Actualizando pagos pendientes...`)
+
+    try {
+      await recargar(['pendientes'])
+    } catch {
+      setMensaje('')
+      setError('La orden se creó, pero no fue posible actualizar la lista. Usa Actualizar.')
+      return
+    }
+
+    const nueva = datosRef.current.pendientes.find((pago) => pago.orden_id === id)
+
+    if (nueva) {
+      // Se suma a lo que ya estaba marcado, sin reemplazarlo.
+      setOrdenesSeleccionadas((seleccionadas) => {
+        const siguientes = new Map(seleccionadas)
+        for (const trabajo of nueva.trabajos) {
+          siguientes.set(trabajo.id, nueva.mecanico_id)
+        }
+        return siguientes
+      })
+
+      if (clicsAlGuardar === clicsMecanico.current) {
+        if (nueva.mecanico_id !== mecanicoSeleccionadoId) {
+          setFormularioPrestamoAbierto(false)
+        }
+        setMecanicoSeleccionadoId(nueva.mecanico_id)
+      }
+    }
+
+    setMensaje(`Orden #${id} creada. Sus trabajos ya están en pagos pendientes.`)
   }
 
   async function eliminarOrdenPendiente() {
@@ -1142,8 +1364,11 @@ export function LiquidacionesPage() {
       await eliminarOrdenNoRealizada(ordenId)
       setEliminando(null)
       setPlacaConfirmacion('')
-      await cargarDatos()
+      quitarPendientes((pago) => pago.orden_id === ordenId)
       setMensaje(`Orden #${ordenId} eliminada. La moto y el cliente se conservaron.`)
+      recargarEnSegundoPlano(
+        'La orden se eliminó, pero no fue posible actualizar la pantalla. Usa Actualizar.',
+      )
     } catch (e) {
       setErrorEliminar(e instanceof Error ? e.message : 'No fue posible eliminar la orden')
     } finally {
@@ -1196,9 +1421,10 @@ export function LiquidacionesPage() {
             actualizando ||
             registrandoPrestamo
           }
-          onClick={() =>
-            void cargarDatos()
-          }
+          onClick={() => {
+            setError('')
+            recargarEnSegundoPlano('No fue posible cargar las liquidaciones')
+          }}
           className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {actualizando ? (
@@ -1215,22 +1441,13 @@ export function LiquidacionesPage() {
       </section>
 
       <IngresoRapidoDialog open={ingresoAbierto} onOpenChange={setIngresoAbierto}
-        onSaved={async (id) => {
-          await cargarDatos()
-          try {
-            const nueva = (await listarPagosPendientes()).find((pago) => pago.orden_id === id)
-            if (nueva) {
-              setMecanicoSeleccionadoId(nueva.mecanico_id)
-              setOrdenesSeleccionadas(new Set(nueva.trabajos.map((trabajo) => trabajo.id)))
-            }
-          } catch {
-            setError('La orden se creó, pero no fue posible actualizar la selección. Usa Actualizar.')
-          }
-          setMensaje(`Orden #${id} creada. Sus trabajos ya están en pagos pendientes.`)
-        }} />
+        onSaved={(id) => void incorporarIngresoRapido(id)} />
       {corrigiendo && <CorregirLiquidacionDialog ordenId={corrigiendo.orden_id}
         placa={corrigiendo.moto_placa} open={Boolean(corrigiendo)}
-        onOpenChange={(open) => { if (!open) setCorrigiendo(null) }} onSaved={cargarDatos} />}
+        onOpenChange={(open) => { if (!open) setCorrigiendo(null) }} onSaved={() => recargarEnSegundoPlano(
+          'Los cambios se guardaron, pero no fue posible actualizar la lista. Usa Actualizar.',
+          ['pendientes'],
+        )} />}
 
       <Dialog open={Boolean(eliminando)} onOpenChange={(open) => {
         if (!open) { setEliminando(null); setPlacaConfirmacion(''); setErrorEliminar('') }
@@ -1259,9 +1476,9 @@ export function LiquidacionesPage() {
       </Dialog>
 
       {/* MENSAJES */}
-      {error && (
+      {(error || errorCarga) && (
         <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
-          {error}
+          {error || errorCarga}
         </div>
       )}
 
@@ -1326,23 +1543,14 @@ export function LiquidacionesPage() {
                       mecanico.id
                     }
                     onClick={() => {
+                      clicsMecanico.current += 1
+
                       setMecanicoSeleccionadoId(
                         mecanico.id,
                       )
 
-                      setOrdenesSeleccionadas(
-                        new Set(),
-                      )
-
-                      setDetalleAbierto(
-                        null,
-                      )
-
-                      setConfirmandoMecanicoId(
-                        null,
-                      )
-
-                      cerrarFormularioPrestamo()
+                      setConfirmacion('')
+                      setFormularioPrestamoAbierto(false)
 
                       setMensaje('')
                       setError('')
@@ -1493,92 +1701,13 @@ export function LiquidacionesPage() {
             </div>
 
             {formularioPrestamoAbierto && (
-              <form
-                className="mt-5 rounded-2xl border border-zinc-200 bg-zinc-50 p-4 sm:p-5"
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  void registrarPrestamo()
-                }}
-              >
-                <div className="grid min-w-0 gap-4 md:grid-cols-2">
-                  <div className="min-w-0">
-                    <label
-                      htmlFor="prestamo-descripcion"
-                      className="mb-2 block text-sm font-semibold text-zinc-800"
-                    >
-                      Descripción *
-                    </label>
-
-                    <input
-                      id="prestamo-descripcion"
-                      type="text"
-                      required
-                      disabled={registrandoPrestamo}
-                      value={descripcionPrestamo}
-                      onChange={(event) =>
-                        setDescripcionPrestamo(
-                          event.target.value,
-                        )
-                      }
-                      placeholder="Motivo del préstamo"
-                      className="h-11 w-full min-w-0 rounded-xl border border-zinc-300 bg-white px-3 text-sm outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10 disabled:opacity-60"
-                    />
-                  </div>
-
-                  <div className="min-w-0">
-                    <label
-                      htmlFor="prestamo-valor"
-                      className="mb-2 block text-sm font-semibold text-zinc-800"
-                    >
-                      Valor *
-                    </label>
-
-                    <input
-                      id="prestamo-valor"
-                      type="number"
-                      inputMode="numeric"
-                      min="1"
-                      step="1"
-                      required
-                      disabled={registrandoPrestamo}
-                      value={montoPrestamo}
-                      onChange={(event) =>
-                        setMontoPrestamo(
-                          event.target.value,
-                        )
-                      }
-                      placeholder="0"
-                      className="h-11 w-full min-w-0 rounded-xl border border-zinc-300 bg-white px-3 text-sm outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10 disabled:opacity-60"
-                    />
-                  </div>
-                </div>
-
-                <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                  <button
-                    type="submit"
-                    disabled={registrandoPrestamo}
-                    className="inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-zinc-950 px-4 text-sm font-bold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {registrandoPrestamo ? (
-                      <Loader2 className="size-4 animate-spin" />
-                    ) : (
-                      <HandCoins className="size-4" />
-                    )}
-                    {registrandoPrestamo
-                      ? 'Registrando...'
-                      : 'Registrar préstamo'}
-                  </button>
-
-                  <button
-                    type="button"
-                    disabled={registrandoPrestamo}
-                    onClick={cerrarFormularioPrestamo}
-                    className="min-h-11 rounded-xl border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    Cancelar
-                  </button>
-                </div>
-              </form>
+              <FormularioPrestamo
+                registrando={registrandoPrestamo}
+                onRegistrar={(descripcion, monto) =>
+                  void registrarPrestamo(descripcion, monto)
+                }
+                onCancelar={() => setFormularioPrestamoAbierto(false)}
+              />
             )}
 
             <div className="mt-5 space-y-3">
@@ -1721,7 +1850,7 @@ export function LiquidacionesPage() {
                               registrandoPrestamo
                             }
                             onClick={() =>
-                              alternarDia(
+                              alternarTrabajos(
                                 grupoDia.ordenes,
                               )
                             }
@@ -1763,8 +1892,8 @@ export function LiquidacionesPage() {
                                       registrandoPrestamo
                                     }
                                     onClick={() =>
-                                      alternarOrden(
-                                        moto,
+                                      alternarTrabajos(
+                                        [moto],
                                       )
                                     }
                                     className="block w-full min-w-0 touch-manipulation p-4 text-left disabled:cursor-not-allowed disabled:opacity-60 sm:p-5"
@@ -1972,8 +2101,8 @@ export function LiquidacionesPage() {
                   </div>
 
                   <div className="mt-5">
-                    {confirmandoMecanicoId !==
-                    pendienteSeleccionado.mecanico_id ? (
+                    {confirmacion !== firmaPago ||
+                    pagosSeleccionados.length === 0 ? (
                       <button
                         type="button"
                         disabled={
@@ -1981,17 +2110,22 @@ export function LiquidacionesPage() {
                             0 ||
                           pagandoMecanicoId !==
                             null ||
-                          registrandoPrestamo
+                          registrandoPrestamo ||
+                          actualizando
                         }
                         onClick={() =>
-                          setConfirmandoMecanicoId(
-                            pendienteSeleccionado.mecanico_id,
-                          )
+                          setConfirmacion(firmaPago)
                         }
                         className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-zinc-950 px-5 text-sm font-bold text-white transition hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
                       >
-                        <CreditCard className="size-4" />
-                        Registrar pago seleccionado
+                        {actualizando ? (
+                          <Loader2 className="size-4 animate-spin" />
+                        ) : (
+                          <CreditCard className="size-4" />
+                        )}
+                        {actualizando
+                          ? 'Actualizando saldos...'
+                          : 'Registrar pago seleccionado'}
                       </button>
                     ) : (
                       <div className="rounded-xl border border-amber-200 bg-amber-50 p-4">
@@ -2067,7 +2201,8 @@ export function LiquidacionesPage() {
                             type="button"
                             disabled={
                               pagandoMecanicoId ===
-                              pendienteSeleccionado.mecanico_id
+                                pendienteSeleccionado.mecanico_id ||
+                              actualizando
                             }
                             onClick={() =>
                               void pagar(
@@ -2097,9 +2232,7 @@ export function LiquidacionesPage() {
                               pendienteSeleccionado.mecanico_id
                             }
                             onClick={() =>
-                              setConfirmandoMecanicoId(
-                                null,
-                              )
+                              setConfirmacion('')
                             }
                             className="min-h-10 flex-1 rounded-lg border border-amber-300 bg-white px-4 text-sm font-semibold text-amber-900 transition hover:bg-amber-100 sm:flex-none"
                           >
@@ -2114,358 +2247,10 @@ export function LiquidacionesPage() {
             )}
           </section>
 
-          {/* HISTORIAL */}
-          <section>
-            <div className="mb-4 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
-              <div className="flex items-center gap-3">
-                <div className="flex size-10 items-center justify-center rounded-xl bg-zinc-100 text-zinc-600">
-                  <History className="size-5" />
-                </div>
-
-                <div>
-                  <h2 className="text-xl font-bold text-zinc-950">
-                    Historial de pagos
-                  </h2>
-
-                  <p className="text-sm text-zinc-500">
-                    Liquidaciones ya registradas.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* FILTRO FECHAS */}
-            <div className="mb-4 rounded-2xl border border-zinc-200 bg-white p-4 shadow-sm">
-              <div className="flex flex-col gap-3 md:flex-row md:items-end">
-                <div className="flex-1">
-                  <label
-                    htmlFor="fecha-desde"
-                    className="mb-2 block text-xs font-bold uppercase tracking-wide text-zinc-500"
-                  >
-                    Desde
-                  </label>
-
-                  <div className="relative">
-                    <CalendarDays className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
-
-                    <input
-                      id="fecha-desde"
-                      type="date"
-                      value={
-                        fechaDesde
-                      }
-                      onChange={(event) =>
-                        setFechaDesde(
-                          event.target.value,
-                        )
-                      }
-                      className="h-11 w-full rounded-lg border border-zinc-300 bg-white pl-10 pr-3 text-sm outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex-1">
-                  <label
-                    htmlFor="fecha-hasta"
-                    className="mb-2 block text-xs font-bold uppercase tracking-wide text-zinc-500"
-                  >
-                    Hasta
-                  </label>
-
-                  <div className="relative">
-                    <CalendarDays className="absolute left-3 top-1/2 size-4 -translate-y-1/2 text-zinc-400" />
-
-                    <input
-                      id="fecha-hasta"
-                      type="date"
-                      value={
-                        fechaHasta
-                      }
-                      onChange={(event) =>
-                        setFechaHasta(
-                          event.target.value,
-                        )
-                      }
-                      className="h-11 w-full rounded-lg border border-zinc-300 bg-white pl-10 pr-3 text-sm outline-none transition focus:border-zinc-950 focus:ring-2 focus:ring-zinc-950/10"
-                    />
-                  </div>
-                </div>
-
-                {filtrosFechaActivos && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFechaDesde('')
-                      setFechaHasta('')
-                    }}
-                    className="inline-flex h-11 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-600 transition hover:bg-zinc-50 hover:text-zinc-950"
-                  >
-                    <X className="size-4" />
-                    Limpiar
-                  </button>
-                )}
-              </div>
-
-              <p className="mt-3 text-xs text-zinc-500">
-                {filtrosFechaActivos
-                  ? `${historialSeleccionado.length} pagos encontrados en este periodo`
-                  : `${historialSeleccionado.length} pagos registrados`}
-              </p>
-            </div>
-
-            {historialSeleccionado.length ===
-            0 ? (
-              <div className="rounded-2xl border border-dashed border-zinc-300 bg-white p-8 text-center">
-                <History className="mx-auto size-9 text-zinc-300" />
-
-                <p className="mt-3 font-semibold text-zinc-700">
-                  {filtrosFechaActivos
-                    ? 'No hay pagos en este periodo'
-                    : 'Todavía no hay pagos registrados'}
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {historialSeleccionado.map(
-                  (liquidacion) => {
-                    const abierto =
-                      detalleAbierto ===
-                      liquidacion.liquidacion_id
-
-                    return (
-                      <article
-                        key={
-                          liquidacion.liquidacion_id
-                        }
-                        className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-sm"
-                      >
-                        {/* RESUMEN */}
-                        <div className="flex flex-col gap-4 p-5 sm:p-6 lg:flex-row lg:items-center">
-                          <div className="flex min-w-40 items-center gap-3">
-                            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-zinc-100 text-zinc-600">
-                              <CalendarDays className="size-5" />
-                            </div>
-
-                            <div>
-                              <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                                Fecha
-                              </p>
-
-                              <p className="mt-1 font-bold text-zinc-950">
-                                {mostrarFecha(
-                                  liquidacion.fecha_pago,
-                                )}
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="grid flex-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-                            <div className="rounded-xl bg-zinc-50 px-4 py-3">
-                              <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                                Total cliente
-                              </p>
-
-                              <p className="mt-1 text-lg font-black text-zinc-950">
-                                {formatoCOP.format(
-                                  liquidacion.total_cobrado,
-                                )}
-                              </p>
-                            </div>
-
-                            <div className="rounded-xl bg-zinc-50 px-4 py-3">
-                              <p className="text-xs font-semibold uppercase tracking-wide text-zinc-500">
-                                Generado por órdenes
-                              </p>
-
-                              <p className="mt-1 break-words text-lg font-black text-zinc-950">
-                                {formatoCOP.format(
-                                  liquidacion.total_pagado,
-                                )}
-                              </p>
-                            </div>
-
-                            <div className="rounded-xl bg-amber-50 px-4 py-3">
-                              <p className="text-xs font-semibold uppercase tracking-wide text-amber-700">
-                                Descuento préstamos
-                              </p>
-
-                              <p className="mt-1 break-words text-lg font-black text-amber-900">
-                                -{formatoCOP.format(
-                                  liquidacion.descuento_prestamos,
-                                )}
-                              </p>
-                            </div>
-
-                            <div className="rounded-xl bg-emerald-50 px-4 py-3">
-                              <p className="text-xs font-semibold uppercase tracking-wide text-emerald-700">
-                                Total entregado
-                              </p>
-
-                              <p className="mt-1 break-words text-lg font-black text-emerald-800">
-                                {formatoCOP.format(
-                                  liquidacion.total_entregado,
-                                )}
-                              </p>
-                            </div>
-                          </div>
-
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setDetalleAbierto(
-                                abierto
-                                  ? null
-                                  : liquidacion.liquidacion_id,
-                              )
-                            }
-                            className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg border border-zinc-300 bg-white px-4 text-sm font-semibold text-zinc-700 transition hover:bg-zinc-50"
-                          >
-                            {abierto ? (
-                              <>
-                                <ChevronUp className="size-4" />
-                                Ocultar
-                              </>
-                            ) : (
-                              <>
-                                <ChevronDown className="size-4" />
-                                Detalle
-                              </>
-                            )}
-                          </button>
-                        </div>
-
-                        {/* DETALLE */}
-                        {abierto && (
-                          <div className="border-t border-zinc-200 bg-zinc-50/70 p-5 sm:p-6">
-                            <div className="grid gap-4 lg:grid-cols-2">
-                              {liquidacion.motos.map(
-                                (moto) => (
-                                  <div
-                                    key={`${liquidacion.liquidacion_id}-${moto.moto_placa}`}
-                                    className="rounded-xl border border-zinc-200 bg-white p-4"
-                                  >
-                                    <div>
-                                      <h4 className="font-bold text-zinc-950">
-                                        {
-                                          moto.moto_marca
-                                        }
-                                        {' '}
-                                        {moto.moto_modelo ||
-                                          ''}
-                                      </h4>
-
-                                      <p className="mt-1 text-lg font-black tracking-wider text-zinc-950">
-                                        {
-                                          moto.moto_placa
-                                        }
-                                      </p>
-                                    </div>
-
-                                    <div className="mt-4">
-                                      <p className="mb-2 text-xs font-bold uppercase tracking-wide text-zinc-500">
-                                        Trabajos realizados
-                                      </p>
-
-                                      <div className="flex flex-wrap gap-2">
-                                        {moto.trabajos.map(
-                                          (
-                                            trabajo,
-                                          ) => (
-                                            <span
-                                              key={
-                                                trabajo.id
-                                              }
-                                              className="rounded-lg bg-zinc-100 px-2.5 py-1.5 text-xs font-medium text-zinc-700"
-                                            >
-                                              {
-                                                trabajo.nombre_trabajo
-                                              }
-                                            </span>
-                                          ),
-                                        )}
-                                      </div>
-                                    </div>
-
-                                    <div className="mt-4 grid gap-3 border-t border-zinc-100 pt-4 sm:grid-cols-2">
-                                      <div>
-                                        <p className="text-xs text-zinc-500">
-                                          Cobrado
-                                        </p>
-
-                                        <p className="mt-1 font-bold text-zinc-950">
-                                          {formatoCOP.format(
-                                            moto.total_cobrado,
-                                          )}
-                                        </p>
-                                      </div>
-
-                                      <div>
-                                        <p className="text-xs text-zinc-500">
-                                          Generado
-                                        </p>
-
-                                        <p className="mt-1 font-bold text-emerald-700">
-                                          {formatoCOP.format(
-                                            moto.monto_pagado,
-                                          )}
-                                        </p>
-                                      </div>
-                                    </div>
-
-                                    <ObservacionesOrden
-                                      observaciones={
-                                        moto.observaciones
-                                      }
-                                    />
-                                  </div>
-                                ),
-                              )}
-                            </div>
-
-                            {liquidacion.prestamos.length > 0 && (
-                              <div className="mt-5 rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:p-5">
-                                <h4 className="font-bold text-amber-950">
-                                  Préstamos descontados
-                                </h4>
-
-                                <div className="mt-3 space-y-2">
-                                  {liquidacion.prestamos.map(
-                                    (prestamo) => (
-                                      <div
-                                        key={`${prestamo.liquidacion_id}-${prestamo.prestamo_id}`}
-                                        className="flex min-w-0 flex-col gap-2 rounded-xl bg-white/80 p-3 sm:flex-row sm:items-center sm:justify-between"
-                                      >
-                                        <div className="min-w-0">
-                                          <p className="break-words text-sm font-semibold text-zinc-900">
-                                            {prestamo.descripcion}
-                                          </p>
-                                          <p className="mt-1 text-xs text-zinc-500">
-                                            Préstamo de {formatoCOP.format(
-                                              prestamo.monto_original,
-                                            )}
-                                          </p>
-                                        </div>
-
-                                        <p className="shrink-0 break-words font-black text-amber-900">
-                                          -{formatoCOP.format(
-                                            prestamo.monto_aplicado,
-                                          )}
-                                        </p>
-                                      </div>
-                                    ),
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        )}
-                      </article>
-                    )
-                  },
-                )}
-              </div>
-            )}
-          </section>
+          <HistorialPagos
+            grupos={gruposHistorial}
+            mecanicoId={mecanicoSeleccionadoId}
+          />
         </>
       )}
     </div>

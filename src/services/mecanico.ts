@@ -27,10 +27,12 @@ export interface OrdenMecanico {
 
 export async function listarMisOrdenes():
 Promise<OrdenMecanico[]> {
+  // Solo se necesita el id para filtrar; los permisos los aplica RLS.
   const {
-    data: { user },
+    data: { session },
     error: errorUsuario,
-  } = await supabase.auth.getUser()
+  } = await supabase.auth.getSession()
+  const user = session?.user
 
   if (errorUsuario || !user) {
     throw new Error(

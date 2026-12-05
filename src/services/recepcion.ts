@@ -201,14 +201,17 @@ export async function listarModelosPorMarca(
    * FZ 2.0
    * fz 2.0
    */
-  return modelos.filter(
-    (modelo, index, array) =>
-      array.findIndex(
-        (otro) =>
-          otro.toLowerCase() ===
-          modelo.toLowerCase(),
-      ) === index,
-  )
+  const unicos = new Map<string, string>()
+
+  for (const modelo of modelos) {
+    const clave = modelo.toLowerCase()
+
+    if (!unicos.has(clave)) {
+      unicos.set(clave, modelo)
+    }
+  }
+
+  return [...unicos.values()]
 }
 
 export async function buscarMotoPorPlaca(

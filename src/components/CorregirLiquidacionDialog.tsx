@@ -5,7 +5,7 @@ import { listarMecanicos, type Mecanico } from '../services/ordenes'
 
 export function CorregirLiquidacionDialog({ ordenId, placa, open, onOpenChange, onSaved }: {
   ordenId: number; placa: string; open: boolean;
-  onOpenChange: (open: boolean) => void; onSaved: () => Promise<void>
+  onOpenChange: (open: boolean) => void; onSaved: () => void
 }) {
   const [trabajos, setTrabajos] = useState<TrabajoCorreccion[]>([])
   const [originales, setOriginales] = useState<TrabajoCorreccion[]>([])
@@ -40,8 +40,8 @@ export function CorregirLiquidacionDialog({ ordenId, placa, open, onOpenChange, 
       await corregirTrabajos(ordenId, cambios.map((t) => ({
         trabajo_id: t.id, precio_final: t.precio_final, mecanico_id: t.mecanico_id,
       })))
-      await onSaved()
       onOpenChange(false)
+      onSaved()
     } catch (e) { setError(e instanceof Error ? e.message : 'No fue posible guardar') }
     finally { setBusy(false) }
   }

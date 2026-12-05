@@ -1,10 +1,14 @@
 import {
+  useCallback,
   useEffect,
+  useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react'
 import type { User } from '@supabase/supabase-js'
 
+import { conservarSiIgual } from '../lib/cargaCoalescida'
 import { supabase } from '../lib/supabase'
 import {
   AuthContext,
@@ -16,7 +20,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [perfil, setPerfil] = useState<Perfil | null>(null)
   const [loading, setLoading] = useState(true)
 
-  async function cargarPerfil(userId: string) {
+  const cargaPerfil = useRef<{ userId: string; carga: Promise<void> } | null>(null)
+
+  const consultarPerfil = useCallback(async (userId: string) => {
     const { data, error } = await supabase
       .from('perfiles')
       .select(
@@ -36,8 +42,34 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw new Error('Esta cuenta se encuentra desactivada')
     }
 
-    setPerfil(data as Perfil)
-  }
+    // Al volver a la pestaña se revalida; si nada cambió, no se vuelve a pintar.
+    setPerfil((anterior) =>
+      conservarSiIgual<Perfil | null>(anterior, data as Perfil))
+  }, [])
+
+  // El arranque, el inicio de sesión y los eventos de auth comparten la consulta.
+  const cargarPerfil = useCallback((userId: string) => {
+    if (cargaPerfil.current?.userId === userId) {
+      return cargaPerfil.current.carga
+    }
+
+    const carga = consultarPerfil(userId).finally(() => {
+      if (cargaPerfil.current?.carga === carga) {
+        cargaPerfil.current = null
+      }
+    })
+
+    cargaPerfil.current = { userId, carga }
+    return carga
+  }, [consultarPerfil])
+
+  const guardarUsuario = useCallback((siguiente: User) => {
+    setUser((anterior) =>
+      anterior?.id === siguiente.id &&
+      anterior.updated_at === siguiente.updated_at
+        ? anterior
+        : siguiente)
+  }, [])
 
   useEffect(() => {
     async function inicializar() {
@@ -47,7 +79,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         } = await supabase.auth.getSession()
 
         if (session?.user) {
-          setUser(session.user)
+          guardarUsuario(session.user)
           await cargarPerfil(session.user.id)
         }
       } catch (error) {
@@ -70,7 +102,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         return
       }
 
-      setUser(session.user)
+      guardarUsuario(session.user)
 
       void cargarPerfil(session.user.id).catch(async (error) => {
         console.error(error)
@@ -82,9 +114,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     })
 
     return () => subscription.unsubscribe()
-  }, [])
+  }, [cargarPerfil, guardarUsuario])
 
-  async function login(username: string, password: string) {
+  const login = useCallback(async function login(username: string, password: string) {
     const usuario = username.trim().toLowerCase()
 
     if (!usuario) {
@@ -110,7 +142,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       throw new Error('No fue posible iniciar sesión')
     }
 
-    setUser(data.user)
+    guardarUsuario(data.user)
 
     try {
       await cargarPerfil(data.user.id)
@@ -120,26 +152,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       })
       throw error
     }
-  }
+  }, [cargarPerfil, guardarUsuario])
 
-  async function logout() {
+  const logout = useCallback(async () => {
     await supabase.auth.signOut({
       scope: 'local',
     })
 
     setUser(null)
     setPerfil(null)
-  }
+  }, [])
+
+  const valor = useMemo(
+    () => ({ user, perfil, loading, login, logout }),
+    [user, perfil, loading, login, logout],
+  )
 
   return (
     <AuthContext.Provider
-      value={{
-        user,
-        perfil,
-        loading,
-        login,
-        logout,
-      }}
+      value={valor}
     >
       {children}
     </AuthContext.Provider>

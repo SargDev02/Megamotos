@@ -1,6 +1,8 @@
 import {
+  useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from 'react'
 
@@ -27,6 +29,10 @@ import {
 } from 'react-router-dom'
 
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
+import {
+  conservarSiIgual,
+  crearCargaCoalescida,
+} from '../lib/cargaCoalescida'
 import { useAuth } from '../auth/useAuth'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../components/ui/dialog'
 
@@ -201,14 +207,30 @@ export function OrdenesActivasPage() {
   ] =
     useState('')
 
+  const cargaRef = useRef<ReturnType<
+    typeof crearCargaCoalescida<'ordenes'>
+  > | null>(null)
+
+  // Una sola consulta a la vez: botón, tiempo real y acciones la comparten.
+  const obtenerCarga = useCallback(
+    () =>
+      (cargaRef.current ??= crearCargaCoalescida<'ordenes'>(
+        async (_claves, sigueVigente) => {
+          const data = await listarOrdenesActivas()
+
+          if (sigueVigente()) {
+            setOrdenes((anteriores) => conservarSiIgual(anteriores, data))
+          }
+        },
+      )),
+    [],
+  )
+
   async function cargarOrdenes() {
     try {
       setError('')
 
-      const data =
-        await listarOrdenesActivas()
-
-      setOrdenes(data)
+      await obtenerCarga().solicitar(['ordenes'])
     } catch (error) {
       setError(
         error instanceof Error
@@ -220,11 +242,17 @@ export function OrdenesActivasPage() {
     }
   }
 
-  async function refrescarOrdenesRealtime() {
-    const data =
-      await listarOrdenesActivas()
+  function refrescarOrdenesRealtime() {
+    return obtenerCarga().solicitar(['ordenes'])
+  }
 
-    setOrdenes(data)
+  /** Muestra el cambio ya guardado sin esperar a volver a consultar todo. */
+  function aplicarCambioLocal(
+    cambio: (actuales: OrdenActivaResumen[]) => OrdenActivaResumen[],
+  ) {
+    obtenerCarga().descartarEnCurso()
+    setOrdenes(cambio)
+    void cargarOrdenes()
   }
 
   useRealtimeRefresh({
@@ -251,29 +279,16 @@ export function OrdenesActivasPage() {
       setEliminando(null)
       setPlacaConfirmacion('')
       setMensaje(`Orden #${id} eliminada. La moto y el cliente se conservaron.`)
-      await cargarOrdenes()
+      aplicarCambioLocal((actuales) => actuales.filter((o) => o.id !== id))
     } catch (e) {
       setError(e instanceof Error ? e.message : 'No fue posible eliminar la orden')
     } finally { setActualizandoId(null) }
   }
 
   useEffect(() => {
-    let ignorarResultado = false
-
-    void listarOrdenesActivas().then(
-      (data) => {
-        if (ignorarResultado) {
-          return
-        }
-
-        setOrdenes(data)
-        setCargando(false)
-      },
+    void obtenerCarga().solicitar(['ordenes']).then(
+      () => setCargando(false),
       (error: unknown) => {
-        if (ignorarResultado) {
-          return
-        }
-
         setError(
           error instanceof Error
             ? error.message
@@ -282,11 +297,7 @@ export function OrdenesActivasPage() {
         setCargando(false)
       },
     )
-
-    return () => {
-      ignorarResultado = true
-    }
-  }, [])
+  }, [obtenerCarga])
 
   const mecanicosFiltro =
     useMemo(() => {
@@ -410,7 +421,8 @@ export function OrdenesActivasPage() {
         `${orden.moto.placa} pasó a trabajo en proceso.`,
       )
 
-      await cargarOrdenes()
+      aplicarCambioLocal((actuales) => actuales.map((o) =>
+        o.id === orden.id ? { ...o, estado: 'EN_PROCESO' } : o))
     } catch (error) {
       setError(
         error instanceof Error
@@ -448,7 +460,8 @@ export function OrdenesActivasPage() {
         orden,
       )
 
-      await cargarOrdenes()
+      aplicarCambioLocal((actuales) =>
+        actuales.filter((o) => o.id !== orden.id))
     } catch (error) {
       setError(
         error instanceof Error

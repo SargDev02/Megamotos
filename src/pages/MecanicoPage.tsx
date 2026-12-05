@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 
 import { useRealtimeRefresh } from '../hooks/useRealtimeRefresh'
+import { conservarSiIgual } from '../lib/cargaCoalescida'
 
 import {
   listarMisOrdenes,
@@ -83,7 +84,7 @@ export function MecanicoPage() {
     const data =
       await listarMisOrdenes()
 
-    setOrdenes(data)
+    setOrdenes((anteriores) => conservarSiIgual(anteriores, data))
   }
 
   useRealtimeRefresh({

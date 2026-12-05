@@ -8,12 +8,14 @@ import { buscarMotoPorPlaca, listarHistorialMoto, listarMarcas, normalizarPlaca,
 import { listarTrabajosActivos, type TipoTrabajo } from '../services/trabajos'
 
 type Fila = { tipo_trabajo_id: number; precio: string; mecanico_id: string }
-const hoyColombia = () => new Intl.DateTimeFormat('en-CA', {
+const formatoFechaISO = new Intl.DateTimeFormat('en-CA', {
   year: 'numeric', month: '2-digit', day: '2-digit', timeZone: 'America/Bogota',
-}).format(new Date())
+})
+const hoyColombia = () => formatoFechaISO.format(new Date())
+const filaVacia = (): Fila => ({ tipo_trabajo_id: 0, precio: '', mecanico_id: '' })
 
 export function IngresoRapidoDialog({ open, onOpenChange, onSaved }: {
-  open: boolean; onOpenChange: (open: boolean) => void; onSaved: (id: number) => Promise<void>
+  open: boolean; onOpenChange: (open: boolean) => void; onSaved: (id: number) => void
 }) {
   const [placa, setPlaca] = useState('')
   const [moto, setMoto] = useState<MotoConCliente | null>(null)
@@ -28,10 +30,11 @@ export function IngresoRapidoDialog({ open, onOpenChange, onSaved }: {
   const [telefono, setTelefono] = useState('')
   const [marcaId, setMarcaId] = useState('')
   const [modelo, setModelo] = useState('')
-  const [fecha, setFecha] = useState(hoyColombia())
+  const [fecha, setFecha] = useState(hoyColombia)
   const [observaciones, setObservaciones] = useState('')
-  const [filas, setFilas] = useState<Fila[]>([{ tipo_trabajo_id: 0, precio: '', mecanico_id: '' }])
+  const [filas, setFilas] = useState<Fila[]>(() => [filaVacia()])
   const [busy, setBusy] = useState(false)
+  const [guardando, setGuardando] = useState(false)
   const [error, setError] = useState('')
   useEffect(() => {
     if (!open) return
@@ -59,6 +62,12 @@ export function IngresoRapidoDialog({ open, onOpenChange, onSaved }: {
     setFilas((items) => items.map((f, i) => i === index
       ? { ...f, [key]: key === 'tipo_trabajo_id' ? Number(value) : value } : f))
   }
+  // Tras guardar se vacía el formulario para no repetir la orden por error.
+  function limpiar() {
+    setPlaca(''); setMoto(null); setBuscada(false); setHistorial([]); setReciente(false)
+    setNombre(''); setDocumento(''); setTelefono(''); setMarcaId(''); setModelo('')
+    setFecha(hoyColombia()); setObservaciones(''); setFilas([filaVacia()])
+  }
   async function guardar() {
     if (!buscada) { setError('Busca primero la placa'); return }
     if (activa) { setError('Esta moto ya tiene una orden activa'); return }
@@ -70,16 +79,17 @@ export function IngresoRapidoDialog({ open, onOpenChange, onSaved }: {
       !/^\d+$/.test(f.precio) || !Number.isSafeInteger(Number(f.precio)))) {
       setError('Completa cada trabajo con precio entero COP y mecánico'); return
     }
-    setBusy(true); setError('')
+    setBusy(true); setGuardando(true); setError('')
     try {
       const id = await ingresoRapido({ placa: normalizarPlaca(placa),
         nombreCliente: nombre, documentoCliente: documento, telefonoCliente: telefono,
         marcaId: moto ? null : Number(marcaId), modelo, fecha, observaciones,
         trabajos: filas.map((f) => ({ tipo_trabajo_id: f.tipo_trabajo_id,
           precio_final: Number(f.precio), mecanico_id: f.mecanico_id })) })
-      await onSaved(id); onOpenChange(false)
+      // El diálogo se cierra ya; la página actualiza la lista en segundo plano.
+      limpiar(); onOpenChange(false); onSaved(id)
     } catch (e) { setError(e instanceof Error ? e.message : 'No fue posible guardar') }
-    finally { setBusy(false) }
+    finally { setBusy(false); setGuardando(false) }
   }
   return <Dialog open={open} onOpenChange={onOpenChange}>
     <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
@@ -121,14 +131,14 @@ export function IngresoRapidoDialog({ open, onOpenChange, onSaved }: {
             <option value="">Mecánico</option>{mecanicos.map((m) => <option key={m.id} value={m.id}>{m.nombre}</option>)}</select>
           {filas.length > 1 && <button type="button" className="text-sm text-red-700" onClick={() => setFilas((items) => items.filter((_, n) => n !== i))}>Quitar</button>}
         </div>)}</div>
-        <button type="button" className="rounded-lg border px-3 py-2 text-sm" onClick={() => setFilas((items) => [...items, { tipo_trabajo_id: 0, precio: '', mecanico_id: '' }])}>+ Agregar trabajo</button>
+        <button type="button" className="rounded-lg border px-3 py-2 text-sm" onClick={() => setFilas((items) => [...items, filaVacia()])}>+ Agregar trabajo</button>
         <label className="text-sm">Observaciones
           <textarea value={observaciones} onChange={(e) => setObservaciones(e.target.value)} className="mt-1 w-full rounded-lg border p-2" /></label>
       </>}
       {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
       <div className="flex justify-end gap-2"><button type="button" className="rounded-lg border px-4 py-2" onClick={() => onOpenChange(false)}>Cancelar</button>
         <button type="button" disabled={busy || !buscada || Boolean(activa)} onClick={() => void guardar()}
-          className="rounded-lg bg-zinc-950 px-4 py-2 font-semibold text-white disabled:opacity-50">Guardar y agregar a liquidación</button></div>
+          className="rounded-lg bg-zinc-950 px-4 py-2 font-semibold text-white disabled:opacity-50">{guardando ? 'Guardando...' : 'Guardar y agregar a liquidación'}</button></div>
     </DialogContent>
   </Dialog>
 }

@@ -220,9 +220,16 @@ export function RecepcionPage() {
     }
   }, [modoBusqueda, terminoCliente])
 
-  async function refrescarRecepcionRealtime() {
+  async function refrescarRecepcionRealtime(
+    tablas: ReadonlySet<string>,
+  ) {
+    const cambio = (...nombres: string[]) =>
+      nombres.some((nombre) => tablas.has(nombre))
+
     const resultadoVisible =
-      resultado
+      cambio('clientes', 'motos', 'marcas_moto', 'ordenes', 'trabajos_orden')
+        ? resultado
+        : null
 
     const terminoVisible =
       terminoCliente
@@ -242,6 +249,7 @@ export function RecepcionPage() {
         : Promise.resolve(null)
 
     const refrescoClientes =
+      cambio('clientes', 'motos', 'marcas_moto') &&
       modoBusqueda === 'CLIENTE' &&
       busquedaClienteRealizada &&
       terminoVisible.length >= 2
@@ -255,12 +263,16 @@ export function RecepcionPage() {
       datosActualizados,
       clientesActualizados,
     ] = await Promise.all([
-      listarMarcas(),
+      cambio('marcas_moto')
+        ? listarMarcas()
+        : Promise.resolve(null),
       refrescoResultado,
       refrescoClientes,
     ])
 
-    setMarcas(marcasActualizadas)
+    if (marcasActualizadas) {
+      setMarcas(marcasActualizadas)
+    }
 
     if (
       clientesActualizados &&
